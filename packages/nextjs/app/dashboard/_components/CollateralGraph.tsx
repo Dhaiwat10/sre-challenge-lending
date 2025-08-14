@@ -6,10 +6,17 @@ import { formatEther, parseEther } from "viem";
 import { useScaffoldEventHistory } from "~~/hooks/scaffold-eth";
 import { collateralRatio, initialPrice } from "~~/utils/constant";
 
-const getPriceFromEvent = (blockNumber: bigint, priceEvents: any) => {
+const getPriceFromEvent = (blockNumber: bigint | undefined, priceEvents: any[] | undefined) => {
+  if (!blockNumber || !Array.isArray(priceEvents) || priceEvents.length === 0) {
+    return initialPrice * parseEther("1");
+  }
   for (let i = priceEvents.length - 1; i >= 0; i--) {
-    if (priceEvents[i].blockNumber <= blockNumber) {
-      return priceEvents[i].args.price;
+    const evt = priceEvents[i];
+    if (!evt) continue;
+    const evtBlock: bigint | undefined = evt.blockNumber;
+    if (evtBlock !== undefined && evtBlock <= blockNumber) {
+      const p = evt?.args?.price;
+      if (typeof p === "bigint") return p;
     }
   }
   return initialPrice * parseEther("1");
@@ -81,8 +88,14 @@ const CollateralGraph = () => {
     ...(repaidEvents || []),
     ...(priceEvents || []),
     ...(liquidatedEvents || []),
-  ];
-  const sortedEvents = combinedEvents.sort((a, b) => Number(a.blockNumber - b.blockNumber));
+  ].filter(Boolean);
+  const sortedEvents = combinedEvents.sort((a, b) => {
+    const aBlock: bigint = a?.blockNumber ?? 0n;
+    const bBlock: bigint = b?.blockNumber ?? 0n;
+    if (aBlock < bBlock) return -1;
+    if (aBlock > bBlock) return 1;
+    return 0;
+  });
 
   interface DataPoint {
     name: number;
@@ -94,7 +107,9 @@ const CollateralGraph = () => {
   const ratioData = sortedEvents.reduce<DataPoint[]>((acc, event, idx) => {
     const collateralAdded: bigint = event?.eventName === "CollateralAdded" ? event?.args.amount || 0n : 0n;
     const collateralWithdrawn: bigint = event?.eventName === "CollateralWithdrawn" ? event?.args.amount || 0n : 0n;
-    const price: bigint = event?.args?.price ?? getPriceFromEvent(event?.blockNumber, priceEvents);
+    const price: bigint =
+      (typeof event?.args?.price === "bigint" ? event.args.price : undefined) ??
+      getPriceFromEvent(event?.blockNumber, priceEvents);
     const debtAdded: bigint = event?.eventName === "AssetBorrowed" ? event?.args.amount || 0n : 0n;
     const debtRepaid: bigint = event?.eventName === "AssetRepaid" ? event?.args.amount || 0n : 0n;
     const amountForLiquidator: bigint = event?.eventName === "Liquidation" ? event?.args.amountForLiquidator || 0n : 0n;
@@ -108,13 +123,14 @@ const CollateralGraph = () => {
     const ethPriceInCorn = BigInt(Math.round(Number(formatEther(price || 0n))));
     const collateralInCorn = collateralInEth * ethPriceInCorn;
     const debt = prevDebt + (debtAdded || 0n) - (debtRepaid || 0n) - (liquidatedDebtAmount || 0n);
-    const ratio = Number(formatEther(collateralInCorn) || 1n) / Number(formatEther(debt || collateralInCorn) || 1n);
+    const denominator = debt === 0n ? 1n : debt;
+    const ratio = Number(formatEther(collateralInCorn)) / Number(formatEther(denominator));
 
     return [
       ...acc,
       {
         name: Number(event?.blockNumber) || 0,
-        ratio: ratio && Number.isFinite(ratio) ? ratio * 100 : 100,
+        ratio: Number.isFinite(ratio) ? ratio * 100 : 100,
         collateral: collateralInEth,
         debt: debt,
       },
